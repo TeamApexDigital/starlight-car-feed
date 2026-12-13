@@ -1,0 +1,30 @@
+name: Build Starlight car list
+
+on:
+  schedule:
+    - cron: "23 10 * * *"   # about 4:23am Chicago time (5:23 in summer)
+    - cron: "47 16 * * *"   # backup run about 10:47am Chicago time, in case GitHub skips the early one
+  workflow_dispatch:         # lets us run it by hand from the Actions tab
+
+permissions:
+  contents: write
+
+concurrency:
+  group: car-list
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the car list from starlight-motors.com
+        run: python3 -I build_feed.py
+      - name: Save the new list
+        run: |
+          git config user.name "starlight-car-list-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add starlight-vehicles.csv status.json
+          git commit -m "Daily car list $(date -u +%F)" || echo "No changes today"
+          git push
