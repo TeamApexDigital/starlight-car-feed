@@ -2,8 +2,9 @@ name: Build Starlight car list
 
 on:
   schedule:
-    - cron: "23 10 * * *"   # about 4:23am Chicago time (5:23 in summer)
-    - cron: "47 16 * * *"   # backup run about 10:47am Chicago time, in case GitHub skips the early one
+    # Every 4 hours (Chicago winter time: midnight, 4am, 8am, noon, 4pm, 8pm; one hour later in summer).
+    # GitHub's free timer often runs late or skips a run, so several runs a day keep the list fresh.
+    - cron: "23 2,6,10,14,18,22 * * *"
   workflow_dispatch:         # lets us run it by hand from the Actions tab
 
 permissions:
@@ -18,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build the car list from starlight-motors.com
         run: python3 -I build_feed.py
       - name: Save the new list
