@@ -1,7 +1,7 @@
 {
-  "built_at_utc": "2026-12-17 18:41",
+  "built_at_utc": "2026-12-17 22:41",
   "car_pages_found": 24,
-  "cars_in_feed": 17,
+  "cars_in_feed": 20,
   "skipped": [
     {
       "url": "https://www.starlight-motors.com/Inventory/Details/ae9cb35f-3ba4-4d56-9879-76f369bada6e",
@@ -17,18 +17,6 @@
     },
     {
       "url": "https://www.starlight-motors.com/Inventory/Details/ace36ffd-f6f4-4030-8b9e-6c94d4aeffc9",
-      "reason": "sold / not in stock"
-    },
-    {
-      "url": "https://www.starlight-motors.com/Inventory/Details/3ba4a1a6-94c9-47ae-9c35-a43a72e3ee99",
-      "reason": "sold / not in stock"
-    },
-    {
-      "url": "https://www.starlight-motors.com/Inventory/Details/723ef1b5-8f89-443b-987b-742c5ecd1512",
-      "reason": "sold / not in stock"
-    },
-    {
-      "url": "https://www.starlight-motors.com/Inventory/Details/eae477a7-53d1-4cef-83f8-8ec2c736d853",
       "reason": "sold / not in stock"
     }
   ]
