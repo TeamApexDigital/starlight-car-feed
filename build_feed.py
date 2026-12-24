@@ -8,8 +8,13 @@ built-in tools, so it runs on GitHub's computers with nothing to install.
 
 vehicle_id = the car's ID in its web address: /Inventory/Details/<id>.
 The website tracking code (Meta pixel ViewContent) must send the same ID.
+
+Carsforsale's server sometimes answers "500 Internal Server Error" for a minute
+or two. So the car list is read from two places (either one is enough), a short
+outage is waited out, a car whose page hiccups keeps its last good details, and
+a run only counts as failed when the Facebook list is going stale.
 """
-import csv, html, json, re, sys, time, urllib.parse, urllib.request
+import csv, html, json, re, sys, time, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timezone
 
 SITE = "https://www.starlight-motors.com"
@@ -31,16 +36,36 @@ DEALER = {
 }
 MAX_IMAGES = 20
 
+LIST_WAITS = (0, 30, 60, 90, 120)  # seconds between tries at the car lists (about 5 minutes in all)
+CAR_RETRY_WAIT = 60                # pause before a second try at car pages that hiccuped
+STALE_HOURS = 12                   # only fail (and send GitHub's email) once the list is this old
+TIME_BUDGET = 11 * 60              # stop reading the website after 11 minutes (GitHub stops the job at 20)
+START = time.monotonic()
+
+def temporary(e):
+    """True for a hiccup worth retrying (server error, timeout, dropped
+    connection). False for a real answer like 404 Not Found."""
+    if isinstance(e, urllib.error.HTTPError):
+        return e.code >= 500 or e.code in (408, 425, 429)
+    return True
+
 def fetch(url, data=None, tries=3):
     for n in range(tries):
         try:
             req = urllib.request.Request(url, data=data, headers={"User-Agent": UA})
             with urllib.request.urlopen(req, timeout=40) as r:
                 return r.read().decode("utf-8", "ignore")
-        except Exception:
-            if n == tries - 1:
+        except Exception as e:
+            if n == tries - 1 or not temporary(e):
                 raise
             time.sleep(3 * (n + 1))
+
+def try_fetch(url):
+    try:
+        return fetch(url, tries=2)
+    except Exception as e:
+        print("Could not read", url, "-", e, file=sys.stderr)
+        return None
 
 def clean(t):
     t = re.sub(r"<br\s*/?>", "\n", t or "", flags=re.I)
@@ -52,18 +77,36 @@ def clean(t):
     return t.strip()
 
 def car_ids():
-    """The website's page list (sitemap) has every in-stock car. The brand and
-    body-style pages and the main inventory page are read too, as a backup."""
+    """Every in-stock car is listed in two places: the main inventory page
+    (/cars-for-sale, all cars on one page) and the website's page list
+    (sitemap). Either one alone is enough. The brand and body-style pages named
+    in the sitemap are read too, as an extra check. If neither list answers,
+    keep trying for about 5 minutes. Returns None if the website stays down."""
+    inventory = sitemap = None
+    for wait in LIST_WAITS:
+        if wait and time.monotonic() - START + wait > TIME_BUDGET:
+            break
+        if wait:
+            print(f"Website car lists not answering; trying again in {wait} seconds", file=sys.stderr)
+            time.sleep(wait)
+        inventory = try_fetch(SITE + "/cars-for-sale")
+        sitemap = try_fetch(SITE + "/sitemap.xml")
+        if inventory or sitemap:
+            break
+    if not (inventory or sitemap):
+        return None
     ids, pages = [], []
-    sm = fetch(SITE + "/sitemap.xml")
-    ids += re.findall(ID_RE, sm)
-    pages = [html.unescape(u) for u in re.findall(r"<loc>\s*([^<]+?-for-sale)\s*</loc>", sm)]
-    pages.append(SITE + "/cars-for-sale")
+    if inventory:
+        ids += re.findall(ID_RE, inventory)
+    if sitemap:
+        ids += re.findall(ID_RE, sitemap)
+        pages = [html.unescape(u) for u in re.findall(r"<loc>\s*([^<]+?-for-sale)\s*</loc>", sitemap)]
     for p in pages:
-        try:
-            ids += re.findall(ID_RE, fetch(p))
-        except Exception as e:
-            print("Could not read", p, e, file=sys.stderr)
+        if p.rstrip("/") == SITE + "/cars-for-sale":
+            continue
+        page = try_fetch(p)
+        if page:
+            ids += re.findall(ID_RE, page)
         time.sleep(0.3)
     seen, out = set(), []
     for i in ids:
@@ -183,32 +226,88 @@ def transmission(t):
     if any(k in t for k in ("auto", "cvt", "clutch", "dsg", "dct", "shiftable")): return "Automatic"
     return ""
 
+def previous_rows():
+    """Last good list, by car ID, so a car whose page hiccups keeps its details."""
+    try:
+        with open(OUT_CSV, newline="", encoding="utf-8") as f:
+            return {r["vehicle_id"].lower(): r for r in csv.DictReader(f) if r.get("vehicle_id")}
+    except Exception:
+        return {}
+
+def kept_last_time():
+    """Cars that were already carried over by the previous run."""
+    try:
+        with open(OUT_STATUS, encoding="utf-8") as f:
+            return {i.lower() for u in json.load(f).get("kept_from_last_list", []) for i in re.findall(ID_RE, u)}
+    except Exception:
+        return set()
+
+def list_age_hours():
+    try:
+        with open(OUT_STATUS, encoding="utf-8") as f:
+            built = datetime.strptime(json.load(f)["built_at_utc"], "%Y-%m-%d %H:%M")
+        return (datetime.now(timezone.utc) - built.replace(tzinfo=timezone.utc)).total_seconds() / 3600
+    except Exception:
+        return None
+
+def website_trouble(why):
+    """Leave the current list online. Only fail the run (GitHub then sends its
+    failure email) once the list has gone STALE_HOURS without a refresh."""
+    age = list_age_hours()
+    if age is not None and age < STALE_HOURS:
+        print(f"::warning::{why} Kept the car list from {age:.1f} hours ago; the next run will try again.")
+        sys.exit(0)
+    shown = "an unknown time" if age is None else f"{age:.0f} hours"
+    print(f"::error::{why} The Facebook car list has not been refreshed for {shown}.")
+    sys.exit(1)
+
+def check_car(cid):
+    """Returns (car, None, None) if usable, or (None, reason, error) if not.
+    reason "hiccup" means a server error or timeout: worth another try."""
+    if time.monotonic() - START > TIME_BUDGET:
+        return None, "hiccup", TimeoutError("run time limit reached; website too slow")
+    try:
+        car = parse_car(cid, fetch(f"{SITE}/Inventory/Details/{cid}"))
+    except Exception as e:
+        return None, ("hiccup" if temporary(e) else "page error"), e
+    if not car: return None, "no car data on page", None
+    if not car["in_stock"]: return None, "sold / not in stock", None
+    if not car["photos"]: return None, "no photos", None
+    if not car["price"] or float(car["price"] or 0) <= 0: return None, "no price", None
+    if not (car["year"] and car["make"] and car["model"]): return None, "missing year/make/model", None
+    return car, None, None
+
 def main():
     ids = car_ids()
+    if ids is None:
+        website_trouble("starlight-motors.com did not answer for about 5 minutes (Carsforsale server error).")
     print(f"Car pages found on the website: {len(ids)}")
-    cars, skipped = [], []
+    old, kept_before = previous_rows(), kept_last_time()
+    cars, skipped, kept, hiccups = [], [], [], []
     for cid in ids:
-        url = f"{SITE}/Inventory/Details/{cid}"
-        try:
-            car = parse_car(cid, fetch(url))
-        except Exception as e:
-            skipped.append((url, f"page error: {e}")); continue
-        reason = None
-        if not car: reason = "no car data on page"
-        elif not car["in_stock"]: reason = "sold / not in stock"
-        elif not car["photos"]: reason = "no photos"
-        elif not car["price"] or float(car["price"] or 0) <= 0: reason = "no price"
-        elif not (car["year"] and car["make"] and car["model"]): reason = "missing year/make/model"
-        if reason:
-            skipped.append((url, reason)); continue
-        cars.append(car)
+        car, reason, err = check_car(cid)
+        if car: cars.append(car)
+        elif reason == "hiccup": hiccups.append(cid)
+        else: skipped.append((f"{SITE}/Inventory/Details/{cid}", f"{reason}: {err}" if err else reason))
         time.sleep(0.4)  # be gentle with the website
-    print(f"Cars usable: {len(cars)} · skipped: {len(skipped)}")
+    if hiccups:
+        print(f"{len(hiccups)} car page(s) had a server hiccup; trying them again in {CAR_RETRY_WAIT} seconds",
+              file=sys.stderr)
+        time.sleep(CAR_RETRY_WAIT)
+        for cid in hiccups:
+            url = f"{SITE}/Inventory/Details/{cid}"
+            car, reason, err = check_car(cid)
+            if car: cars.append(car)
+            elif reason == "hiccup" and cid in old and cid not in kept_before:
+                kept.append(old[cid])  # at most one run in a row
+            elif reason == "hiccup": skipped.append((url, f"page error: {err}"))
+            else: skipped.append((url, f"{reason}: {err}" if err else reason))
+            time.sleep(0.4)
+    print(f"Cars usable: {len(cars)} · kept from last list: {len(kept)} · skipped: {len(skipped)}")
     # Safety net: if the website looked broken, stop before touching the files,
-    # so yesterday's good list stays online.
+    # so the last good list stays online.
     if len(cars) < 5:
-        print("Too few cars found; leaving the existing feed alone.", file=sys.stderr)
-        sys.exit(1)
+        website_trouble(f"Only {len(cars)} car pages could be read.")
     vin_info = decode_vins([c["vin"] for c in cars])
 
     cols = ["vehicle_id", "vin", "title", "description", "url", "make", "model", "year", "trim",
@@ -216,7 +315,7 @@ def main():
             "state_of_vehicle", "transmission", "drivetrain", "fuel_type", "availability"] \
            + list(DEALER.keys()) + [f"image[{i}].url" for i in range(MAX_IMAGES)]
     with open(OUT_CSV, "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=cols, quoting=csv.QUOTE_MINIMAL)
+        w = csv.DictWriter(f, fieldnames=cols, quoting=csv.QUOTE_MINIMAL, restval="", extrasaction="ignore")
         w.writeheader()
         for c in cars:
             r = vin_info.get(c["vin"], {})
@@ -238,15 +337,18 @@ def main():
             for i, p in enumerate(c["photos"][:MAX_IMAGES]):
                 row[f"image[{i}].url"] = p
             w.writerow(row)
+        for row in kept:  # page hiccuped twice: last good details, unchanged
+            w.writerow(row)
 
     status = {
         "built_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"),
-        "car_pages_found": len(ids), "cars_in_feed": len(cars),
+        "car_pages_found": len(ids), "cars_in_feed": len(cars) + len(kept),
+        "kept_from_last_list": [f"{SITE}/Inventory/Details/{r['vehicle_id']}" for r in kept],
         "skipped": [{"url": u, "reason": why} for u, why in skipped],
     }
     with open(OUT_STATUS, "w", encoding="utf-8") as f:
         json.dump(status, f, indent=2)
-    print(f"Wrote {OUT_CSV} with {len(cars)} cars")
+    print(f"Wrote {OUT_CSV} with {len(cars) + len(kept)} cars")
 
 if __name__ == "__main__":
     main()
