@@ -1,20 +1,24 @@
 {
-  "built_at_utc": "2026-12-29 15:15",
+  "built_at_utc": "2026-12-29 18:52",
   "car_pages_found": 24,
   "cars_in_feed": 21,
-  "kept_from_last_list": [],
+  "kept_from_last_list": [
+    "https://www.starlight-motors.com/Inventory/Details/c2aaf1b7-a285-4bdd-8140-498a11bd0973",
+    "https://www.starlight-motors.com/Inventory/Details/f2e3284e-381d-41cc-9be5-4f9d809fbe33",
+    "https://www.starlight-motors.com/Inventory/Details/ef65b9a1-6965-4183-93bf-37a52dffef71"
+  ],
   "skipped": [
     {
       "url": "https://www.starlight-motors.com/Inventory/Details/8792f5d4-d8f8-4b10-9dc8-d082dc93d2d7",
-      "reason": "sold / not in stock"
+      "reason": "page error: run time limit reached; website too slow"
     },
     {
       "url": "https://www.starlight-motors.com/Inventory/Details/5eccc12c-973b-44ff-925a-9fe54208f40b",
-      "reason": "sold / not in stock"
+      "reason": "page error: run time limit reached; website too slow"
     },
     {
       "url": "https://www.starlight-motors.com/Inventory/Details/ae9cb35f-3ba4-4d56-9879-76f369bada6e",
-      "reason": "sold / not in stock"
+      "reason": "page error: run time limit reached; website too slow"
     }
   ]
 }
